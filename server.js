@@ -5,7 +5,8 @@ import WebSocket from "ws";
 
 const PORT = process.env.PORT || 3000;
 const API_KEY = process.env.TWELVE_DATA_API_KEY;
-const ALLOWED_ORIGIN = process.env.ALLOWED_ORIGIN || "*";   // set to your site's URL
+// Comma-separated list, e.g. "http://localhost:3000,https://yoursite.vercel.app"  (or "*" while testing)
+const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGIN || "*").split(",").map((o) => o.trim()).filter(Boolean);
 const SYMBOL = "XAU/USD";
 const INTERVALS = new Set(["1min", "5min", "15min", "30min", "1h", "4h", "1day"]);
 
@@ -73,14 +74,22 @@ setInterval(() => {
 setInterval(() => { for (const res of clients) res.write(": ping\n\n"); }, 15000);
 
 // ---------- HTTP ----------
-const cors = {
-  "Access-Control-Allow-Origin": ALLOWED_ORIGIN,
-  "Access-Control-Allow-Methods": "GET, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type",
+const corsFor = (req) => {
+  const origin = req.headers.origin;
+  const allow = ALLOWED_ORIGINS.includes("*")
+    ? "*"
+    : ALLOWED_ORIGINS.includes(origin) ? origin : ALLOWED_ORIGINS[0];
+  return {
+    "Access-Control-Allow-Origin": allow,
+    "Vary": "Origin",
+    "Access-Control-Allow-Methods": "GET, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type",
+  };
 };
 const historyCache = new Map();   // interval -> { at, body }
 
 const server = http.createServer(async (req, res) => {
+  const cors = corsFor(req);
   const url = new URL(req.url, `http://${req.headers.host}`);
 
   if (req.method === "OPTIONS") { res.writeHead(204, cors); return res.end(); }
