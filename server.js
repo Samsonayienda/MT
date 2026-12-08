@@ -7,7 +7,10 @@ const PORT = process.env.PORT || 3000;
 const API_KEY = process.env.TWELVE_DATA_API_KEY;
 // Comma-separated list, e.g. "http://localhost:3000,https://yoursite.vercel.app"  (or "*" while testing)
 const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGIN || "*").split(",").map((o) => o.trim()).filter(Boolean);
-const SYMBOL = "XAU/USD";
+// Map: our display symbol -> Twelve Data's symbol format
+const SYMBOLS = { XAUUSD: "XAU/USD", BTCUSD: "BTC/USD" };
+const TD_TO_DISPLAY = Object.fromEntries(Object.entries(SYMBOLS).map(([k, v]) => [v, k]));
+const TD_SYMBOLS = Object.values(SYMBOLS).join(",");
 const INTERVALS = new Set(["1min", "5min", "15min", "30min", "1h", "4h", "1day"]);
 
 if (!API_KEY) {
@@ -15,7 +18,7 @@ if (!API_KEY) {
   process.exit(1);
 }
 
-let lastTick = null;            // { price, ts, receivedAt }
+const lastTicks = {};           // display symbol -> { price, ts, receivedAt }
 const clients = new Set();      // open SSE responses
 let upstream = null;
 let hb = null;
@@ -26,7 +29,7 @@ function connectUpstream() {
 
   upstream.on("open", () => {
     console.log("upstream connected");
-    upstream.send(JSON.stringify({ action: "subscribe", params: { symbols: SYMBOL } }));
+    upstream.send(JSON.stringify({ action: "subscribe", params: { symbols: TD_SYMBOLS } }));
     hb = setInterval(() => {
       if (upstream.readyState === WebSocket.OPEN) {
         upstream.send(JSON.stringify({ action: "heartbeat" }));
@@ -40,12 +43,16 @@ function connectUpstream() {
 
     if (d.event === "price") {
       const price = parseFloat(d.price);
-      if (!Number.isFinite(price)) return;
-      lastTick = { price, ts: d.timestamp, receivedAt: Date.now() };
-      const line = `data: ${JSON.stringify(lastTick)}\n\n`;
-      for (const res of clients) res.write(line);
+      const display = TD_TO_DISPLAY[d.symbol];
+      if (!Number.isFinite(price) || !display) return;
+      const tick = { symbol: display, price, ts: d.timestamp, receivedAt: Date.now() };
+      lastTicks[display] = tick;
+      const line = `data: ${JSON.stringify(tick)}\n\n`;
+      for (const res of clients) {
+        if (!res.wantedSymbols || res.wantedSymbols.has(display)) res.write(line);
+      }
     } else if (d.event === "subscribe-status") {
-      // This is where the REAL reason shows up if your plan can't stream XAU/USD
+      // This is where the REAL reason shows up if your plan can't stream a symbol
       console.log("subscribe-status:", JSON.stringify(d));
     }
   });
@@ -64,8 +71,13 @@ connectUpstream();
 setInterval(() => {
   const day = new Date().getUTCDay();
   if (day === 0 || day === 6) return;
-  if (lastTick && Date.now() - lastTick.receivedAt > 30000 && upstream?.readyState === WebSocket.OPEN) {
-    console.warn("no ticks for 30s, reconnecting");
+  const stale = Object.values(SYMBOLS).length &&
+    Object.keys(SYMBOLS).some((sym) => {
+      const t = lastTicks[sym];
+      return t && Date.now() - t.receivedAt > 30000;
+    });
+  if (stale && upstream?.readyState === WebSocket.OPEN) {
+    console.warn("no ticks for 30s on at least one symbol, reconnecting");
     upstream.terminate();
   }
 }, 10000);
@@ -99,12 +111,20 @@ const server = http.createServer(async (req, res) => {
     return res.end(JSON.stringify({
       ok: true,
       upstreamOpen: upstream?.readyState === WebSocket.OPEN,
-      lastTickAgeMs: lastTick ? Date.now() - lastTick.receivedAt : null,
+      lastTickAgeMs: Object.fromEntries(
+        Object.keys(SYMBOLS).map((sym) => [sym, lastTicks[sym] ? Date.now() - lastTicks[sym].receivedAt : null])
+      ),
       clients: clients.size,
     }));
   }
 
   if (url.pathname === "/stream") {
+    // ?symbol=XAUUSD or ?symbol=XAUUSD,BTCUSD restricts the stream; omit it to get every symbol
+    const requested = url.searchParams.get("symbol");
+    res.wantedSymbols = requested
+      ? new Set(requested.split(",").map((s) => s.trim()).filter((s) => SYMBOLS[s]))
+      : null;
+
     res.writeHead(200, {
       ...cors,
       "Content-Type": "text/event-stream",
@@ -113,7 +133,10 @@ const server = http.createServer(async (req, res) => {
       "X-Accel-Buffering": "no",
     });
     res.write("retry: 1000\n\n");
-    if (lastTick) res.write(`data: ${JSON.stringify({ ...lastTick, ageMs: Date.now() - lastTick.receivedAt })}\n\n`);
+    for (const [sym, tick] of Object.entries(lastTicks)) {
+      if (res.wantedSymbols && !res.wantedSymbols.has(sym)) continue;
+      res.write(`data: ${JSON.stringify({ ...tick, ageMs: Date.now() - tick.receivedAt })}\n\n`);
+    }
     clients.add(res);
     req.on("close", () => clients.delete(res));
     return;
@@ -121,17 +144,20 @@ const server = http.createServer(async (req, res) => {
 
   if (url.pathname === "/history") {
     const interval = url.searchParams.get("interval") || "15min";
+    const symbol = url.searchParams.get("symbol") || "XAUUSD";
     if (!INTERVALS.has(interval)) { res.writeHead(400, cors); return res.end("bad interval"); }
+    if (!SYMBOLS[symbol]) { res.writeHead(400, cors); return res.end("bad symbol"); }
 
-    const cached = historyCache.get(interval);
+    const cacheKey = `${symbol}:${interval}`;
+    const cached = historyCache.get(cacheKey);
     if (cached && Date.now() - cached.at < 10000) {
       res.writeHead(200, { ...cors, "Content-Type": "application/json" });
       return res.end(cached.body);
     }
     try {
-      const r = await fetch(`https://api.twelvedata.com/time_series?symbol=${SYMBOL}&interval=${interval}&outputsize=100&timezone=UTC&apikey=${API_KEY}`);
+      const r = await fetch(`https://api.twelvedata.com/time_series?symbol=${SYMBOLS[symbol]}&interval=${interval}&outputsize=100&timezone=UTC&apikey=${API_KEY}`);
       const body = await r.text();
-      if (body.includes('"values"')) historyCache.set(interval, { at: Date.now(), body });
+      if (body.includes('"values"')) historyCache.set(cacheKey, { at: Date.now(), body });
       res.writeHead(200, { ...cors, "Content-Type": "application/json" });
       return res.end(body);
     } catch {
