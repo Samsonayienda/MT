@@ -8,7 +8,18 @@ const API_KEY = process.env.TWELVE_DATA_API_KEY;
 // Comma-separated list, e.g. "http://localhost:3000,https://yoursite.vercel.app"  (or "*" while testing)
 const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGIN || "*").split(",").map((o) => o.trim()).filter(Boolean);
 // Map: our display symbol -> Twelve Data's symbol format
-const SYMBOLS = { XAUUSD: "XAU/USD", BTCUSD: "BTC/USD" };
+
+const SYMBOLS = {
+  XAUUSD: "XAU/USD",
+  BTCUSD: "BTC/USD",
+  EURUSD: "EUR/USD",
+  GBPUSD: "GBP/USD",
+  USDCHF: "USD/CHF",
+  USDJPY: "USD/JPY",
+  USDCNH: "USD/CNH",
+  AUDUSD: "AUD/USD",
+  NZDUSD: "NZD/USD",
+};
 const TD_TO_DISPLAY = Object.fromEntries(Object.entries(SYMBOLS).map(([k, v]) => [v, k]));
 const TD_SYMBOLS = Object.values(SYMBOLS).join(",");
 const INTERVALS = new Set(["1min", "5min", "15min", "30min", "1h", "4h", "1day"]);
@@ -165,6 +176,21 @@ const server = http.createServer(async (req, res) => {
       return res.end(JSON.stringify({ message: "history fetch failed" }));
     }
   }
+
+  if (url.pathname.startsWith("/price/")) {
+  const sym = url.pathname.split("/")[2];
+  if (!SYMBOLS[sym]) { res.writeHead(400, cors); return res.end("bad symbol"); }
+
+  try {
+    const r = await fetch(`https://api.twelvedata.com/price?symbol=${SYMBOLS[sym]}&apikey=${API_KEY}`);
+    const body = await r.text();
+    res.writeHead(200, { ...cors, "Content-Type": "application/json" });
+    return res.end(body);
+  } catch {
+    res.writeHead(502, { ...cors });
+    return res.end(JSON.stringify({ message: "price fetch failed" }));
+  }
+}
 
   res.writeHead(404, cors);
   res.end("not found");
