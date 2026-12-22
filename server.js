@@ -113,22 +113,8 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
 
   if (req.method === "OPTIONS") { res.writeHead(204, cors); return res.end(); }
-  if (url.pathname === "/device-lock") {
-    const deviceId = url.searchParams.get("deviceId") || "";
-    res.writeHead(200, { ...cors, "Content-Type": "application/json" });
 
-    if (!primaryDeviceId) {
-      primaryDeviceId = deviceId;                         // first device claims it
-      try { fs.writeFileSync(LOCK_FILE, primaryDeviceId); } catch (e) {
-        console.warn("could not persist primary device:", e.message);
-      }
-      return res.end(JSON.stringify({ locked: true, isPrimary: true }));
-    }
-    return res.end(JSON.stringify({
-      locked: true,
-      isPrimary: deviceId === primaryDeviceId,
-    }));
-  }
+
 if (url.pathname === "/device-lock") {
   const deviceId = url.searchParams.get("deviceId") || "";
   const resetToken = url.searchParams.get("reset") || "";
