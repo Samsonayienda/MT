@@ -1,6 +1,7 @@
 // Price relay: keeps ONE Twelve Data websocket open on the server and fans the
 // ticks out to browsers over Server-Sent Events. Also proxies/caches history.
 import http from "node:http";
+import fs from "node:fs";
 import WebSocket from "ws";
 
 const PORT = process.env.PORT || 3000;
@@ -23,6 +24,13 @@ const clients = new Set();      // open SSE responses
 let upstream = null;
 let hb = null;
 
+const LOCK_FILE = "/tmp/mt5_primary_device.txt";
+let primaryDeviceId = null;
+try {
+  primaryDeviceId = fs.readFileSync(LOCK_FILE, "utf8").trim() || null;
+} catch {
+  primaryDeviceId = null;
+}
 // ---------- upstream: Twelve Data websocket ----------
 function connectUpstream() {
   upstream = new WebSocket(`wss://ws.twelvedata.com/v1/quotes/price?apikey=${API_KEY}`);
@@ -105,16 +113,34 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
 
   if (req.method === "OPTIONS") { res.writeHead(204, cors); return res.end(); }
-
-  if (url.pathname === "/health") {
+  if (url.pathname === "/device-lock") {
+    const deviceId = url.searchParams.get("deviceId") || "";
     res.writeHead(200, { ...cors, "Content-Type": "application/json" });
+
+    if (!primaryDeviceId) {
+      primaryDeviceId = deviceId;                         // first device claims it
+      try { fs.writeFileSync(LOCK_FILE, primaryDeviceId); } catch (e) {
+        console.warn("could not persist primary device:", e.message);
+      }
+      return res.end(JSON.stringify({ locked: true, isPrimary: true }));
+    }
     return res.end(JSON.stringify({
-      ok: true,
-      upstreamOpen: upstream?.readyState === WebSocket.OPEN,
-      lastTickAgeMs: Object.fromEntries(
-        Object.keys(SYMBOLS).map((sym) => [sym, lastTicks[sym] ? Date.now() - lastTicks[sym].receivedAt : null])
-      ),
-      clients: clients.size,
+      locked: true,
+      isPrimary: deviceId === primaryDeviceId,
+    }));
+  }
+
+    if (url.pathname === "/device-lock") {
+    const deviceId = url.searchParams.get("deviceId") || "";
+    res.writeHead(200, { ...cors, "Content-Type": "application/json" });
+
+    if (!primaryDeviceId) {
+      primaryDeviceId = deviceId;                         // first device claims it
+      return res.end(JSON.stringify({ locked: true, isPrimary: true }));
+    }
+    return res.end(JSON.stringify({
+      locked: true,
+      isPrimary: deviceId === primaryDeviceId,
     }));
   }
 
