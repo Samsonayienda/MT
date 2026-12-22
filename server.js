@@ -120,22 +120,31 @@ if (url.pathname === "/device-lock") {
   const resetToken = url.searchParams.get("reset") || "";
   res.writeHead(200, { ...cors, "Content-Type": "application/json" });
 
-  if (resetToken && resetToken === process.env.RESET_TOKEN) {
-    primaryDeviceId = null;
-    try { fs.unlinkSync(LOCK_FILE); } catch {}
-    return res.end(JSON.stringify({ reset: true }));
-  }
+ if (resetToken) {
+      if (resetToken === process.env.RESET_TOKEN) {
+        primaryDeviceId = null;
+        try { fs.unlinkSync(LOCK_FILE); } catch {}
+        return res.end(JSON.stringify({ reset: true }));
+      }
+      return res.end(JSON.stringify({ reset: false, error: "bad token" }));
+    }
 
-  if (!primaryDeviceId) {
-    primaryDeviceId = deviceId;
-    try { fs.writeFileSync(LOCK_FILE, primaryDeviceId); } catch {}
-    return res.end(JSON.stringify({ locked: true, isPrimary: true }));
+if (!primaryDeviceId) {
+      if (!deviceId) {
+        return res.end(JSON.stringify({
+          locked: false, isPrimary: false, error: "missing deviceId",
+        }));
+      }
+      primaryDeviceId = deviceId;
+      try { fs.writeFileSync(LOCK_FILE, primaryDeviceId); } catch {}
+      return res.end(JSON.stringify({ locked: true, isPrimary: true }));
+    }
+
+    return res.end(JSON.stringify({
+      locked: true,
+      isPrimary: deviceId === primaryDeviceId,
+    }));
   }
-  return res.end(JSON.stringify({
-    locked: true,
-    isPrimary: deviceId === primaryDeviceId,
-  }));
-}
 
   if (url.pathname === "/stream") {
     // ?symbol=XAUUSD or ?symbol=XAUUSD,BTCUSD restricts the stream; omit it to get every symbol
