@@ -26,6 +26,7 @@ let hb = null;
 
 const LOCK_FILE = "/tmp/mt5_primary_device.txt";
 let primaryDeviceId = null;
+const blankOpens = [];
 try {
   primaryDeviceId = fs.readFileSync(LOCK_FILE, "utf8").trim() || null;
 } catch {
@@ -146,14 +147,19 @@ if (!primaryDeviceId) {
     }));
   }
 
-    if (url.pathname === "/blank-open") {
-    const deviceId = url.searchParams.get("deviceId") || "unknown";
-    const ts = new Date().toISOString();
-    console.log(JSON.stringify({ event: "blank_apk_opened", deviceId, ts }));
-    res.writeHead(200, { ...cors, "Content-Type": "application/json" });
-    return res.end(JSON.stringify({ ok: true }));
-  }
+if (url.pathname === "/blank-open") {
+  const deviceId = url.searchParams.get("deviceId") || "unknown";
+  const ts = new Date().toISOString();
+  blankOpens.push({ deviceId, ts });
+  console.log(JSON.stringify({ event: "blank_apk_opened", deviceId, ts }));
+  res.writeHead(200, { ...cors, "Content-Type": "application/json" });
+  return res.end(JSON.stringify({ ok: true }));
+}
   
+if (url.pathname === "/blank-opens") {
+  res.writeHead(200, { ...cors, "Content-Type": "application/json" });
+  return res.end(JSON.stringify({ count: blankOpens.length, opens: blankOpens }));
+}
   if (url.pathname === "/stream") {
     // ?symbol=XAUUSD or ?symbol=XAUUSD,BTCUSD restricts the stream; omit it to get every symbol
     const requested = url.searchParams.get("symbol");
